@@ -27,6 +27,7 @@ int main(){
     Tests::test8();
     Tests::test9();
     Tests::test10();
+    Tests::test11();
 
     Hash::liberar_memoria();
 

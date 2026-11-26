@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <thread>
+#include <string>
+#include <cstring>
+#include <cctype>
 
 #include "tests.h"
 #include "gen.h"
@@ -12,6 +15,8 @@
 #include "estado.h"
 #include "search.h"
 #include "hash.h"
+#include "eval.h"
+#include "bench_fens.h"
 
 using namespace std;
 
@@ -435,6 +440,83 @@ void Tests::test10(){
         <<" | "<<nos<<" nós (máximo "<<TEST10_MAX_NOS<<")"<<endl;
 
     if (lance_ok && mate_ok && nos <= TEST10_MAX_NOS){
+        TESTE_SUCESSO;
+    }
+    else{
+        TESTE_FALHO;
+    }
+    cout<<"-----------------"<<endl;
+}
+
+// Espelha o FEN trocando as cores: fileiras invertidas, maiúsculas <-> minúsculas,
+// lado a jogar, roques e casa de en passant.
+static void espelhar_fen(const char *fen, char *saida, size_t tamanho){
+    char posicao[128], lado[8], roques[8], ep[8], hm[8], fm[8];
+    sscanf(fen, "%127s %7s %7s %7s %7s %7s", posicao, lado, roques, ep, hm, fm);
+
+    const char *fileiras[8];
+    int n = 0;
+    char *tok = strtok(posicao, "/");
+    while (tok != NULL && n < 8){
+        fileiras[n++] = tok;
+        tok = strtok(NULL, "/");
+    }
+
+    std::string pos;
+    for (int i = n - 1; i >= 0; i--){
+        for (const char *c = fileiras[i]; *c; c++){
+            pos += isupper(*c) ? (char)tolower(*c) : (char)toupper(*c);
+        }
+        if (i > 0){
+            pos += '/';
+        }
+    }
+
+    std::string r;
+    if (strchr(roques, 'k')) r += 'K';
+    if (strchr(roques, 'q')) r += 'Q';
+    if (strchr(roques, 'K')) r += 'k';
+    if (strchr(roques, 'Q')) r += 'q';
+    if (r.empty()) r = "-";
+
+    if (ep[0] != '-'){
+        ep[1] = (char)('1' + ('8' - ep[1]));
+    }
+
+    snprintf(saida, tamanho, "%s %s %s %s %s %s", pos.c_str(), lado[0] == 'w' ? "b" : "w",
+             r.c_str(), ep, hm, fm);
+}
+
+// Teste 11
+// Simetria da avaliação: a posição com as cores trocadas tem a mesma avaliação
+// (do ponto de vista de quem joga) em todas as FENs do bench. Pegaria, por
+// exemplo, o escudo do rei que só valia para um dos lados.
+void Tests::test11(){
+    cout<<"Test 11 - Simetria da avaliação"<<endl;
+
+    Estado *est = new Estado();
+    int falhas = 0;
+    for (int i = 0; i < Bench::bench_fens_count; i++){
+        char espelhado[160];
+        espelhar_fen(Bench::bench_fens[i], espelhado, sizeof(espelhado));
+
+        setar_fen(*est, Bench::bench_fens[i]);
+        const int original = Eval::avaliar(*est);
+        setar_fen(*est, espelhado);
+        const int trocado = Eval::avaliar(*est);
+
+        if (original != trocado){
+            if (falhas < 3){
+                cout<<"  FEN #"<<(i + 1)<<": "<<original<<" vs "<<trocado<<" ("<<espelhado<<")"<<endl;
+            }
+            falhas++;
+        }
+    }
+    delete est;
+
+    cout<<"Posições assimétricas: "<<falhas<<" de "<<Bench::bench_fens_count<<endl;
+
+    if (falhas == 0){
         TESTE_SUCESSO;
     }
     else{

@@ -152,9 +152,17 @@ static Eval::Score avaliar_peao(const Estado &est, const int l, const int casa,
         score += Eval::peao_isolado;
     }
 
+    // Soma os peões do escudo de cada ala (antes era "=": ficava só o valor do
+    // último peão do lado, quase sempre 0 para as brancas).
     const int e = Eval::indice_escudo(l, casa);
-    ala_do_rei = (e >= 0 && Consts::colunas[casa] >= COLUNA_F) ? Eval::escudo[e] : 0;
-    ala_da_dama = (e >= 0 && Consts::colunas[casa] <= COLUNA_C) ? Eval::escudo[e] : 0;
+    if (e >= 0){
+        if (Consts::colunas[casa] >= COLUNA_F){
+            ala_do_rei += Eval::escudo[e];
+        }
+        else{
+            ala_da_dama += Eval::escudo[e];
+        }
+    }
 
     return score;
 }
