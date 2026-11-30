@@ -19,6 +19,7 @@
 #include <cstring>
 #include <cerrno>
 #include <ctime>
+#include <unistd.h>
 
 #include "consts.h"
 #include "init.h"
@@ -42,6 +43,7 @@ static int         opt_depth    = 12;
 static int         opt_tt_mb    = 16;
 static int         opt_max_pv   = 20;
 static bool        opt_verbose  = false;
+static bool        opt_resume   = false;
 
 static void usage(const char* argv0) {
     fprintf(stderr,
@@ -51,7 +53,9 @@ static void usage(const char* argv0) {
         "  --depth D       Search depth for PV resolution (default 12)\n"
         "  --max-pv P      Max PV plies to walk (default 20)\n"
         "  --tt-mb M       TT size in MB (default 16)\n"
-        "  --verbose       Per-position progress logging\n",
+        "  --verbose       Per-position progress logging\n"
+        "  --resume        Keep the complete lines already in OUT and skip that\n"
+        "                  many input positions (one output line per position)\n",
         argv0);
 }
 
@@ -64,6 +68,7 @@ static void parse_args(int argc, char** argv) {
         else if (!strcmp(a, "--tt-mb")  && i+1 < argc) opt_tt_mb = atoi(argv[++i]);
         else if (!strcmp(a, "--max-pv") && i+1 < argc) opt_max_pv= atoi(argv[++i]);
         else if (!strcmp(a, "--verbose")) opt_verbose = true;
+        else if (!strcmp(a, "--resume"))  opt_resume = true;
         else if (!strcmp(a, "--help") || !strcmp(a, "-h")) { usage(argv[0]); exit(0); }
         else { fprintf(stderr, "resolve: unknown arg %s\n", a); usage(argv[0]); exit(1); }
     }
@@ -134,6 +139,10 @@ static void resolve_one(const ParsedLine& p, FILE* out) {
     // earlier resolves polluting the bucket). limpar_tt is a single memset of
     // the small (16MB default) TT — cheap.
     Hash::limpar_tt();
+    // Killers survive pensar(); reset them too, so each position resolves the
+    // same way regardless of what came before (chunking or --resume).
+    memset(estado_principal.killers_primarios,   0, sizeof(estado_principal.killers_primarios));
+    memset(estado_principal.killers_secundarios, 0, sizeof(estado_principal.killers_secundarios));
 
     Interface::profundidade_fixa  = true;
     Interface::profundidade_maxima = opt_depth;
@@ -186,7 +195,29 @@ int main(int argc, char** argv) {
         fprintf(stderr, "resolve: cannot open %s: %s\n", opt_in, strerror(errno));
         return 1;
     }
-    FILE* out_f = fopen(opt_out, "w");
+    // Resume: every parsed input line produces exactly one output line, in
+    // order. Count the complete lines already written, cut a partial last
+    // line, and skip that many parsed input lines.
+    int ja_feitas = 0;
+    if (opt_resume) {
+        FILE* prev = fopen(opt_out, "r");
+        if (prev) {
+            long long bytes = 0, ultimo_fim = 0;
+            int c;
+            while ((c = fgetc(prev)) != EOF) {
+                bytes++;
+                if (c == '\n') { ja_feitas++; ultimo_fim = bytes; }
+            }
+            fclose(prev);
+            if (ultimo_fim != bytes && truncate(opt_out, (off_t)ultimo_fim) != 0) {
+                fprintf(stderr, "resolve: cannot truncate %s: %s\n", opt_out, strerror(errno));
+                return 1;
+            }
+            fprintf(stderr, "resolve: resuming %s after %d positions\n", opt_out, ja_feitas);
+        }
+    }
+
+    FILE* out_f = fopen(opt_out, opt_resume ? "a" : "w");
     if (!out_f) {
         fprintf(stderr, "resolve: cannot open %s: %s\n", opt_out, strerror(errno));
         return 1;
@@ -206,8 +237,11 @@ int main(int argc, char** argv) {
         ParsedLine pl;
         if (!parse_line(line, pl)) { skipped++; continue; }
 
-        resolve_one(pl, out_f);
         processed++;
+        if (processed <= ja_feitas) continue;
+
+        resolve_one(pl, out_f);
+        fflush(out_f);
 
         if (opt_verbose && processed % 1000 == 0) {
             fprintf(stderr, "resolve: %d processed, %d skipped, %lds elapsed\n",

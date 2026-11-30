@@ -10,6 +10,9 @@
 #include <vector>
 #include <random>
 #include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <unistd.h>
 
 #include "consts.h"
 #include "init.h"
@@ -49,6 +52,7 @@ static const char* opt_book       = NULL;
 static unsigned int opt_seed      = 0;
 static bool  opt_smoke            = false;
 static bool  opt_verbose          = false;
+static bool  opt_resume           = false;
 
 static void usage(const char* argv0) {
     fprintf(stderr,
@@ -70,6 +74,7 @@ static void usage(const char* argv0) {
         "  --tt-mb M                TT size in MB (default 16)\n"
         "  --seed S                 RNG seed (default = time())\n"
         "  --verbose                Print per-game progress\n"
+        "  --resume                 Continue from FILE.progresso if it exists (same RNG stream)\n"
         "  --smoke                  Run FEN round-trip smoke test and exit\n",
         argv0);
 }
@@ -98,6 +103,7 @@ static void parse_args(int argc, char** argv) {
         else if (!strcmp(a, "--seed") && i+1 < argc) opt_seed = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(a, "--smoke"))   opt_smoke = true;
         else if (!strcmp(a, "--verbose")) opt_verbose = true;
+        else if (!strcmp(a, "--resume"))  opt_resume = true;
         else {
             fprintf(stderr, "selfplay: unknown arg %s\n", a);
             usage(argv[0]);
@@ -549,6 +555,56 @@ static int play_one_game(FILE* out, std::mt19937& rng) {
 }
 
 // ---------------------------------------------------------------------------
+// Resume support. After every game the positions are flushed and
+// OUT.progresso is rewritten (tmp + rename) with the games played, the
+// positions written, the output size in bytes and the RNG state. A resumed run
+// truncates OUT to that size (dropping a game or line cut short by the
+// interruption) and continues the same RNG stream, so with --depth-fixed it
+// produces the same file as an uninterrupted run.
+
+struct Progress {
+    int games;
+    int positions;
+    long long bytes;
+    std::string rng;
+};
+
+static std::string progress_path() {
+    return std::string(opt_out) + ".progresso";
+}
+
+static bool load_progress(Progress& p) {
+    std::ifstream f(progress_path().c_str());
+    if (!f) return false;
+    std::string key;
+    if (!(f >> key >> p.games) || key != "jogos") return false;
+    if (!(f >> key >> p.positions) || key != "posicoes") return false;
+    if (!(f >> key >> p.bytes) || key != "bytes") return false;
+    if (!(f >> key) || key != "rng") return false;
+    std::getline(f, p.rng);
+    return !p.rng.empty();
+}
+
+static void save_progress(int games, int positions, long long bytes, const std::mt19937& rng) {
+    const std::string path = progress_path();
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream f(tmp.c_str());
+        f << "jogos " << games << "\n"
+          << "posicoes " << positions << "\n"
+          << "bytes " << bytes << "\n"
+          << "rng " << rng << "\n";
+        if (!f) {
+            fprintf(stderr, "selfplay: cannot write %s\n", tmp.c_str());
+            return;
+        }
+    }
+    if (rename(tmp.c_str(), path.c_str()) != 0) {
+        fprintf(stderr, "selfplay: cannot rename %s: %s\n", tmp.c_str(), strerror(errno));
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Entry point.
 
 int main(int argc, char** argv) {
@@ -567,13 +623,38 @@ int main(int argc, char** argv) {
         load_book(opt_book);
     }
 
-    FILE* out = fopen(opt_out, "w");
+    std::mt19937 rng(opt_seed);
+    int first_game = 1;
+    int total_positions = 0;
+    FILE* out = NULL;
+
+    Progress prog;
+    if (opt_resume && load_progress(prog)) {
+        // Drop whatever was written after the last completed game.
+        if (truncate(opt_out, (off_t)prog.bytes) != 0) {
+            fprintf(stderr, "selfplay: cannot truncate %s to %lld bytes: %s\n",
+                    opt_out, prog.bytes, strerror(errno));
+            return 1;
+        }
+        std::istringstream is(prog.rng);
+        is >> rng;
+        if (!is) {
+            fprintf(stderr, "selfplay: corrupt RNG state in %s\n", progress_path().c_str());
+            return 1;
+        }
+        first_game = prog.games + 1;
+        total_positions = prog.positions;
+        out = fopen(opt_out, "a");
+        fprintf(stderr, "selfplay: resuming %s at game %d/%d (%d positions so far)\n",
+                opt_out, first_game, opt_games, total_positions);
+    } else {
+        out = fopen(opt_out, "w");
+        if (out) save_progress(0, 0, 0, rng);
+    }
     if (!out) {
         fprintf(stderr, "selfplay: cannot open output %s: %s\n", opt_out, strerror(errno));
         return 1;
     }
-
-    std::mt19937 rng(opt_seed);
 
     fprintf(stderr, "selfplay: playing %d games (TC: %s) → %s, seed=%u\n",
             opt_games,
@@ -581,23 +662,24 @@ int main(int argc, char** argv) {
             opt_out, opt_seed);
 
     const time_t t0 = time(NULL);
-    int total_positions = 0;
-    for (int g = 1; g <= opt_games; g++) {
+    for (int g = first_game; g <= opt_games; g++) {
         const int n = play_one_game(out, rng);
         total_positions += n;
+        fflush(out);
+        save_progress(g, total_positions, (long long)ftello(out), rng);
         if (opt_verbose || g % 100 == 0) {
+            const int done_now = g - first_game + 1;
             const long elapsed = (long)(time(NULL) - t0);
-            const double gps   = elapsed > 0 ? (double)g / elapsed : 0.0;
+            const double gps   = elapsed > 0 ? (double)done_now / elapsed : 0.0;
             const long   eta   = gps > 0 ? (long)((opt_games - g) / gps) : 0;
             fprintf(stderr,
                 "selfplay: game %d/%d | positions %d | %.1f games/s | elapsed %lds | ETA %lds\n",
                 g, opt_games, total_positions, gps, elapsed, eta);
-            fflush(out);
         }
     }
 
     fclose(out);
-    fprintf(stderr, "selfplay: done — %d games, %d positions in %lds\n",
+    fprintf(stderr, "selfplay: done — %d games, %d positions (%lds this run)\n",
             opt_games, total_positions, (long)(time(NULL) - t0));
     return 0;
 }
