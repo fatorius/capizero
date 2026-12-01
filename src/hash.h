@@ -53,6 +53,10 @@ namespace Hash{
 
     bool hash_lookup(Estado &est, const int l);
 
+    // Pede à CPU a entrada da TT da posição atual (lado a jogar), para que ela
+    // já esteja no cache quando o filho chamar hash_lookup. Não muda nada.
+    void prefetch(const Estado &est);
+
     Bitboard::u64 obter_lock(const Estado &est);
     Bitboard::u64 obter_chave(const Estado &est);
 };

@@ -205,6 +205,10 @@ bool Update::fazer_lance(Estado &est, const int inicio, const int destino, const
     est.lado ^= 1;
     est.xlado ^= 1;
 
+    // A chave e o lado do filho estão prontos: a entrada da TT vem da memória
+    // enquanto a legalidade é verificada, antes do hash_lookup do filho.
+    Hash::prefetch(est);
+
     // 4. verifica se o lance deixou o rei em xeque
 
     if (Attacks::casa_esta_sendo_atacada(est, est.lado, Bitboard::bitscan(est.bit_pieces[est.xlado][R]))){
@@ -270,6 +274,7 @@ void Update::fazer_null_move(Estado &est){
     // Zobrist key intentionally not updated: capizero stores side-to-move
     // implicitly via per-side TT tables (`hashpos[BRANCAS]` vs `hashpos[PRETAS]`),
     // and the key has no castling/EP component to clear.
+    Hash::prefetch(est);
 }
 
 void Update::desfaz_null_move(Estado &est){
