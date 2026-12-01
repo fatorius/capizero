@@ -335,10 +335,27 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
         }
     }
 
-    // Staged move generation.
+    // Geração em estágios.
+    // Captura da TT primeiro: se o lance da TT é uma captura que o gerador
+    // produziria (Gen::lance_seria_gerado, sem gerar a lista), é buscado antes
+    // de gerar as capturas. Quando ele corta (a maioria dos nós com lance da
+    // TT), a geração com SEE e a ordenação seriam trabalho perdido. Se não
+    // cortar, as capturas são geradas como antes e o lance da TT, com
+    // PONTUACAO_HASH, vai para a frente na primeira passada da ordenação, a
+    // mesma troca de antes: os demais lances saem na mesma ordem e o laço
+    // continua depois dele. A árvore é idêntica (mesmos nós no bench) porque
+    // a pontuação das capturas (SEE) só depende do tabuleiro.
+    // Lance da TT quieto continua com a lista inteira gerada antes: os quietos
+    // são pontuados pelo histórico, que a busca do lance da TT altera. Adiar
+    // também esse caso mudou a árvore (bench 13: +8,2% nós, NPS +5%, tempo
+    // ~2% pior); só entraria com SPRT.
     const bool iid_path = !tt_hit && (profundidade > PROFUNDIDADE_CONDICAO_IID) && pv;
+    const bool tt_primeiro = tt_hit
+        && (Bitboard::mask[tt_mv_destino] & est.bit_lados[est.xlado])
+        && Gen::lance_seria_gerado(est, tt_mv_inicio, tt_mv_destino, tt_mv_promove);
 
-    bool quiets_generated;
+    bool quiets_generated = false;
+    bool lista_gerada = true;
 
     if (iid_path){
         Gen::gerar_lances(est, est.lado, est.xlado);
@@ -347,12 +364,17 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
             return 0;
         }
         quiets_generated = true;
+    } else if (tt_primeiro){
+        // Nada gerado neste ply: os filhos do lance da TT geram a partir do
+        // início da lista deste nó (mesma regra do null move, AGENTS.md §16).
+        est.qntt_lances_totais[est.ply + 1] = est.qntt_lances_totais[est.ply];
+        lista_gerada = false;
     } else if (tt_hit){
+        // Lance da TT quieto, ou captura inválida aqui (colisão de chave).
         const bool tt_dest_has_enemy = Bitboard::mask[tt_mv_destino] & est.bit_lados[est.xlado];
         if (tt_dest_has_enemy){
             Gen::gerar_capturas_busca(est, est.lado, est.xlado);
             score_tt_move(est, tt_mv_inicio, tt_mv_destino, tt_mv_promove);
-            quiets_generated = false;
         } else {
             Gen::gerar_lances(est, est.lado, est.xlado);
             score_tt_move(est, tt_mv_inicio, tt_mv_destino, tt_mv_promove);
@@ -360,7 +382,6 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
         }
     } else {
         Gen::gerar_capturas_busca(est, est.lado, est.xlado);
-        quiets_generated = false;
     }
 
     int lances_legais_na_posicao = 0;
@@ -368,44 +389,78 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
     int nova_profundidade;
 
     bool pesquisandoPV = true;
+    bool buscar_tt = tt_primeiro;
+    int proximo = est.qntt_lances_totais[est.ply];
 
-    for (int candidato = est.qntt_lances_totais[est.ply]; ; ++candidato){
-        // Exhausted captures?
-        if (candidato >= est.qntt_lances_totais[est.ply + 1]){
-            if (quiets_generated) break;
-            // Optimization: if forward futility would prune every quiet move
-            // we'd generate (and we already have at least one legal move
-            // searched, so we won't trigger a spurious mate/stalemate),
-            // skip quiet generation entirely. Mate-distance guard mirrors
-            // the per-move FP check below — we never skip moves when we
-            // might be escaping (or delivering) a forced mate.
-            if (can_futility
-                && lances_legais_na_posicao > 0
-                && alpha > VALOR_XEQUE_MATE_PRETAS + MAX_PLY
-                && static_eval + FUTILITY_MARGIN_PER_PLY * profundidade + FUTILITY_MARGIN_FP_EXTRA <= alpha){
-                break;
-            }
-            // Reach here only when there was no TT hit, or when TT hit had
-            // an enemy-occupied destination (capture path). 
-            Gen::gerar_silenciosos(est, est.lado, est.xlado);
-            quiets_generated = true;
-            if (candidato >= est.qntt_lances_totais[est.ply + 1]) break;
+    for (;;){
+        Gen::lance m;
+
+        if (buscar_tt){
+            buscar_tt = false;
+            m.inicio = tt_mv_inicio;
+            m.destino = tt_mv_destino;
+            m.promove = tt_mv_promove;
+            m._pad = 0;
+            m.score = PONTUACAO_HASH;
         }
+        else{
+            if (!lista_gerada){
+                lista_gerada = true;
+                Gen::gerar_capturas_busca(est, est.lado, est.xlado);
+                score_tt_move(est, tt_mv_inicio, tt_mv_destino, tt_mv_promove);
+                ordenar_lances(est, proximo);
+                const Gen::lance &frente = est.lista_de_lances[proximo];
+                if (proximo < est.qntt_lances_totais[est.ply + 1]
+                    && frente.inicio == tt_mv_inicio && frente.destino == tt_mv_destino && frente.promove == tt_mv_promove){
+                    proximo++; // já buscado
+                }
+            }
 
-        ordenar_lances(est, candidato);
+            // Exhausted captures?
+            if (proximo >= est.qntt_lances_totais[est.ply + 1]){
+                if (quiets_generated) break;
+                // Optimization: if forward futility would prune every quiet move
+                // we'd generate (and we already have at least one legal move
+                // searched, so we won't trigger a spurious mate/stalemate),
+                // skip quiet generation entirely. Mate-distance guard mirrors
+                // the per-move FP check below — we never skip moves when we
+                // might be escaping (or delivering) a forced mate.
+                if (can_futility
+                    && lances_legais_na_posicao > 0
+                    && alpha > VALOR_XEQUE_MATE_PRETAS + MAX_PLY
+                    && static_eval + FUTILITY_MARGIN_PER_PLY * profundidade + FUTILITY_MARGIN_FP_EXTRA <= alpha){
+                    break;
+                }
+                // Reach here only when there was no TT hit, or when TT hit had
+                // an enemy-occupied destination (capture path).
+                Gen::gerar_silenciosos(est, est.lado, est.xlado);
+                quiets_generated = true;
+                if (proximo >= est.qntt_lances_totais[est.ply + 1]) break;
+            }
+
+            ordenar_lances(est, proximo);
+            m = est.lista_de_lances[proximo++];
+
+            // Salvaguarda: só capturas na lista, todas abaixo de PONTUACAO_HASH,
+            // então o lance da TT sempre vai para a frente e já foi pulado.
+            // Se algum dia não for, não buscá-lo duas vezes.
+            if (tt_primeiro && m.inicio == tt_mv_inicio && m.destino == tt_mv_destino && m.promove == tt_mv_promove){
+                continue;
+            }
+        }
 
         // Forward futility pruning
         if (can_futility
             && lances_legais_na_posicao > 0
             && alpha > VALOR_XEQUE_MATE_PRETAS + MAX_PLY
-            && est.lista_de_lances[candidato].promove == 0
-            && !(Bitboard::mask[est.lista_de_lances[candidato].destino] & est.bit_total)
+            && m.promove == 0
+            && !(Bitboard::mask[m.destino] & est.bit_total)
             && static_eval + FUTILITY_MARGIN_PER_PLY * profundidade + FUTILITY_MARGIN_FP_EXTRA <= alpha){
             continue;
         }
 
         // verifica se o lance é legal
-        if (!Update::fazer_lance(est, est.lista_de_lances[candidato].inicio, est.lista_de_lances[candidato].destino, est.lista_de_lances[candidato].promove)){
+        if (!Update::fazer_lance(est, m.inicio, m.destino, m.promove)){
             continue;
         }
 
@@ -416,7 +471,7 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
         if (check == 1){
             nova_profundidade = profundidade; // extensão de xeque
         }
-        else if (est.lista_de_lances[candidato].score > SCORE_DE_CAPTURA_VANTAJOSAS
+        else if (m.score > SCORE_DE_CAPTURA_VANTAJOSAS
                  || lances_legais_na_posicao == 1){
             nova_profundidade = profundidade - 1; // primeira peça ou captura vantajosa: sem redução
         }
@@ -425,8 +480,8 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
             // Não reduz: lance da TT e promoções (capturas vantajosas e 1º lance já saíram no ramo anterior).
             // Killers, contralances, capturas perdedoras e lances de histórico SÃO reduzidos.
             const bool nao_reduzir =
-                est.lista_de_lances[candidato].score >= PONTUACAO_HASH
-                || est.lista_de_lances[candidato].promove != 0;
+                m.score >= PONTUACAO_HASH
+                || m.promove != 0;
 
             if (nao_reduzir){
                 nova_profundidade = profundidade - 1;
@@ -447,10 +502,10 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
         // Em xeque o nó já mantém a profundidade, então não empilha.
         int ext = 0;
         if (check == 0
-            && est.lista_de_lances[candidato].promove == 0
-            && est.tabuleiro[est.lista_de_lances[candidato].destino] == P
+            && m.promove == 0
+            && est.tabuleiro[m.destino] == P
             // Após fazer_lance, o lado que moveu é Game::xlado.
-            && Bitboard::fileiras[est.xlado][est.lista_de_lances[candidato].destino] == EXT_PEAO_FILEIRA){
+            && Bitboard::fileiras[est.xlado][m.destino] == EXT_PEAO_FILEIRA){
             ext = 1;
         }
         nova_profundidade += ext;
@@ -480,26 +535,26 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
 
         if (score_candidato > melhorscore){
             melhorscore = score_candidato;
-            melhorlance = est.lista_de_lances[candidato];
+            melhorlance = m;
         }
 
         if (score_candidato > alpha){
             if (score_candidato >= beta){ // beta-cutoff
 
-                if (!(Bitboard::mask[est.lista_de_lances[candidato].destino] & est.bit_total)){ // adiciona no historico se não for uma captura
-                    est.historico_heuristica[est.lista_de_lances[candidato].inicio][est.lista_de_lances[candidato].destino] += 1 << profundidade; 
-                    est.contraLance_heuristica[est.lista_do_jogo[est.hply].inicio][est.lista_do_jogo[est.hply].destino] = est.lista_de_lances[candidato];
+                if (!(Bitboard::mask[m.destino] & est.bit_total)){ // adiciona no historico se não for uma captura
+                    est.historico_heuristica[m.inicio][m.destino] += 1 << profundidade; 
+                    est.contraLance_heuristica[est.lista_do_jogo[est.hply].inicio][est.lista_do_jogo[est.hply].destino] = m;
 
                     est.killers_secundarios[est.ply] = est.killers_primarios[est.ply];
-                    est.killers_primarios[est.ply] = est.lista_de_lances[candidato];
+                    est.killers_primarios[est.ply] = m;
                 }
 
-                Hash::adicionar_hash(est, est.lado, est.lista_de_lances[candidato],
+                Hash::adicionar_hash(est, est.lado, m,
                                      score_candidato, profundidade, TT_BOUND_LOWER,
-                                     est.lista_de_lances[candidato].promove);
+                                     m.promove);
 
                 if (est.ply == 0){
-                    est.melhor_lance_raiz = est.lista_de_lances[candidato];
+                    est.melhor_lance_raiz = m;
                 }
 
                 return beta;
