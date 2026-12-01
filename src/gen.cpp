@@ -373,26 +373,30 @@ void Gen::init_lookup_tables(){
     init_magic_lookups();
 }
 
-int calcularBonusHeuristicas(const Estado &est, const int origem, const int destino){
-    Gen::lance contraLance = est.contraLance_heuristica[est.lista_do_jogo[est.hply].inicio][est.lista_do_jogo[est.hply].destino];
+// Killers e contralance do nó, lidos uma vez por geração de quietos: dentro
+// do laço, as escritas em lista_de_lances obrigavam o compilador a reler os
+// campos a cada lance. Chave de um lance: inicio | destino << 8 | promove << 16
+// (lances quietos têm promove 0, então killer de promoção nunca coincide,
+// como antes). Mesma prioridade de antes: killer 1, killer 2, contralance,
+// histórico.
+struct HeuristicasQuietos{
+    int killer1;
+    int killer2;
+    int contra;
+    const int (*historico)[CASAS_DO_TABULEIRO];
+};
 
-    if (est.killers_primarios[est.ply].inicio == origem
-        && est.killers_primarios[est.ply].destino == destino
-        && est.killers_primarios[est.ply].promove == est.lista_de_lances[est.mc].promove){
-        return SCORE_KILLER_1;
-    }
-    if (est.killers_secundarios[est.ply].inicio == origem
-        && est.killers_secundarios[est.ply].destino == destino
-        && est.killers_secundarios[est.ply].promove == est.lista_de_lances[est.mc].promove){
-        return SCORE_KILLER_2;
-    }
-    if (contraLance.inicio == origem
-        && contraLance.destino == destino
-        && contraLance.promove == est.lista_de_lances[est.mc].promove){
-        return SCORE_CONTRALANCE;
-    }
+static inline int chave_lance(const Gen::lance &l){
+    return l.inicio | (l.destino << 8) | (l.promove << 16);
+}
 
-    return est.historico_heuristica[origem][destino];
+static inline HeuristicasQuietos heuristicas_do_no(const Estado &est){
+    HeuristicasQuietos h;
+    h.killer1 = chave_lance(est.killers_primarios[est.ply]);
+    h.killer2 = chave_lance(est.killers_secundarios[est.ply]);
+    h.contra = chave_lance(est.contraLance_heuristica[est.lista_do_jogo[est.hply].inicio][est.lista_do_jogo[est.hply].destino]);
+    h.historico = est.historico_heuristica;
+    return h;
 }
 
 void adicionar_captura(Estado &est, const int origem, const int destino, const int score){
@@ -411,11 +415,17 @@ void adicionar_roque(Estado &est, const int origem, const int destino){
     est.mc++;
 }
 
-void adicionar_lance(Estado &est, const int origem, const int destino){
+void adicionar_lance(Estado &est, const HeuristicasQuietos &h, const int origem, const int destino){
+    const int chave = origem | (destino << 8);
+    int score = h.historico[origem][destino];
+    score = (chave == h.contra) ? SCORE_CONTRALANCE : score;
+    score = (chave == h.killer2) ? SCORE_KILLER_2 : score;
+    score = (chave == h.killer1) ? SCORE_KILLER_1 : score;
+
     est.lista_de_lances[est.mc].inicio = origem;
     est.lista_de_lances[est.mc].destino = destino;
     est.lista_de_lances[est.mc].promove = 0;
-    est.lista_de_lances[est.mc].score = calcularBonusHeuristicas(est, origem, destino);
+    est.lista_de_lances[est.mc].score = score;
     est.mc++;
 }
 
@@ -628,6 +638,7 @@ void Gen::gerar_silenciosos(Estado &est, const int lado_a_mover, const int contr
 
     // Anexa ao final do bloco de capturas já gerado.
     est.mc = est.qntt_lances_totais[est.ply + 1];
+    const HeuristicasQuietos h = heuristicas_do_no(est);
 
     gerar_roques(est);
 
@@ -646,9 +657,9 @@ void Gen::gerar_silenciosos(Estado &est, const int lado_a_mover, const int contr
             adicionar_promocao_variantes(est, casa, casa_destino, VAZIO);
         }
         else{
-            adicionar_lance(est, casa, casa_destino);
+            adicionar_lance(est, h, casa, casa_destino);
             if (Bitboard::fileiras[lado_a_mover][casa] == 1 && est.tabuleiro[peao_duas_casas[lado_a_mover][casa]] == VAZIO){
-                adicionar_lance(est, casa, peao_duas_casas[lado_a_mover][casa]);
+                adicionar_lance(est, h, casa, peao_duas_casas[lado_a_mover][casa]);
             }
         }
     }
@@ -662,7 +673,7 @@ void Gen::gerar_silenciosos(Estado &est, const int lado_a_mover, const int contr
         while(t2){
             casa_destino = Bitboard::bitscan(t2);
             t2 &= Bitboard::not_mask[casa_destino];
-            adicionar_lance(est, casa, casa_destino);
+            adicionar_lance(est, h, casa, casa_destino);
         }
     }
 
@@ -679,7 +690,7 @@ void Gen::gerar_silenciosos(Estado &est, const int lado_a_mover, const int contr
         while (ataques_deslizantes){
             casa_destino = Bitboard::bitscan(ataques_deslizantes);
             ataques_deslizantes &= Bitboard::not_mask[casa_destino];
-            adicionar_lance(est, casa, casa_destino);
+            adicionar_lance(est, h, casa, casa_destino);
         }
     }
 
@@ -696,7 +707,7 @@ void Gen::gerar_silenciosos(Estado &est, const int lado_a_mover, const int contr
         while (ataques_deslizantes){
             casa_destino = Bitboard::bitscan(ataques_deslizantes);
             ataques_deslizantes &= Bitboard::not_mask[casa_destino];
-            adicionar_lance(est, casa, casa_destino);
+            adicionar_lance(est, h, casa, casa_destino);
         }
     }
 
@@ -713,7 +724,7 @@ void Gen::gerar_silenciosos(Estado &est, const int lado_a_mover, const int contr
         while (ataques_deslizantes){
             casa_destino = Bitboard::bitscan(ataques_deslizantes);
             ataques_deslizantes &= Bitboard::not_mask[casa_destino];
-            adicionar_lance(est, casa, casa_destino);
+            adicionar_lance(est, h, casa, casa_destino);
         }
     }
 
@@ -723,7 +734,7 @@ void Gen::gerar_silenciosos(Estado &est, const int lado_a_mover, const int contr
     while (t1){
         casa_destino = Bitboard::bitscan(t1);
         t1 &= Bitboard::not_mask[casa_destino];
-        adicionar_lance(est, casa, casa_destino);
+        adicionar_lance(est, h, casa, casa_destino);
     }
 
     est.qntt_lances_totais[est.ply + 1] = est.mc;
