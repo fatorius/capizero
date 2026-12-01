@@ -53,3 +53,8 @@ config.json
 tuned_values*.txt
 tuner*.log
 
+
+# Perfil (tools/perfil)
+*.dSYM/
+perfil_saida/
+tools/perfil/FlameGraph/
