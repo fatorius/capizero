@@ -385,6 +385,8 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
     }
 
     int lances_legais_na_posicao = 0;
+    int lances_tentados = 0;
+    Bitboard::u64 origens_livres = 0;
     int score_candidato;
     int nova_profundidade;
 
@@ -459,8 +461,16 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
             continue;
         }
 
-        // verifica se o lance é legal
-        if (!Update::fazer_lance(est, m.inicio, m.destino, m.promove)){
+        // verifica se o lance é legal. Fora de xeque, a partir do segundo
+        // lance tentado só verifica lances do rei, en passant e de peças
+        // cravadas (ver Update::fazer_lance). O primeiro lance verifica tudo:
+        // a maioria dos nós corta nele, e as cravadas custariam o mesmo que
+        // a verificação que poupam.
+        if (lances_tentados == 1 && check == 0){
+            origens_livres = ~Attacks::cravadas(est);
+        }
+        lances_tentados++;
+        if (!Update::fazer_lance(est, m.inicio, m.destino, m.promove, origens_livres)){
             continue;
         }
 

@@ -82,6 +82,29 @@ int Attacks::menor_atacante(const Estado &est, const int l, const int xl, const 
     return -1;
 }
 
+uint64_t Attacks::cravadas(const Estado &est){
+    const int l = est.lado;
+    const int xl = est.xlado;
+    const int rei = Bitboard::bitscan(est.bit_pieces[l][R]);
+
+    Bitboard::u64 atiradores =
+        (Gen::bit_moves_torre[rei] & (est.bit_pieces[xl][T] | est.bit_pieces[xl][D]))
+      | (Gen::bit_moves_bispo[rei] & (est.bit_pieces[xl][B] | est.bit_pieces[xl][D]));
+
+    Bitboard::u64 resultado = 0;
+    while (atiradores){
+        const int casa = Bitboard::bitscan(atiradores);
+        atiradores &= atiradores - 1;
+
+        const Bitboard::u64 entre = Bitboard::bit_entre[casa][rei] & est.bit_total;
+        // Exatamente uma peça no caminho, e ela é do lado a jogar.
+        if (entre && !(entre & (entre - 1)) && (entre & est.bit_lados[l])){
+            resultado |= entre;
+        }
+    }
+    return resultado;
+}
+
 bool Attacks::casa_esta_sendo_atacada(const Estado &est, const int l, const int casa){
     if (Gen::bit_peao_defende[l][casa] & est.bit_pieces[l][P]){
         return true;

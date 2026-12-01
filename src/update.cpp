@@ -100,10 +100,22 @@ void Update::desfaz_lance(Estado &est){
     }
 }
 
-bool Update::fazer_lance(Estado &est, const int inicio, const int destino, const int promove){
+bool Update::fazer_lance(Estado &est, const int inicio, const int destino, const int promove, const Bitboard::u64 origens_livres){
     if (!(est.bit_lados[est.lado] & Bitboard::mask[inicio])) return false;
     if (est.bit_lados[est.lado] & Bitboard::mask[destino])  return false;
-    
+
+    // Sem xeque antes do lance, ele só pode deixar o próprio rei atacado se
+    // for do rei, se for en passant (esvazia também a casa do peão capturado)
+    // ou se a peça estiver cravada. origens_livres traz as casas que não são
+    // nenhum desses casos de risco (~Attacks::cravadas, fora de xeque); para
+    // elas a verificação do passo 4 é pulada.
+    bool verificar = true;
+    if (Bitboard::mask[inicio] & origens_livres){
+        const bool en_passant = est.tabuleiro[inicio] == P && est.tabuleiro[destino] == VAZIO
+                             && Consts::colunas[inicio] != Consts::colunas[destino];
+        verificar = est.tabuleiro[inicio] == R || en_passant;
+    }
+
     // 1. lida com o roque do rei, movendo também a torre
     if (abs(inicio - destino) == ROQUE && est.tabuleiro[inicio] == R){
 
@@ -211,7 +223,7 @@ bool Update::fazer_lance(Estado &est, const int inicio, const int destino, const
 
     // 4. verifica se o lance deixou o rei em xeque
 
-    if (Attacks::casa_esta_sendo_atacada(est, est.lado, Bitboard::bitscan(est.bit_pieces[est.xlado][R]))){
+    if (verificar && Attacks::casa_esta_sendo_atacada(est, est.lado, Bitboard::bitscan(est.bit_pieces[est.xlado][R]))){
         desfaz_lance(est);
         return false;
     }

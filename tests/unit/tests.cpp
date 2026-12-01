@@ -13,6 +13,7 @@
 #include "estado.h"
 #include "search.h"
 #include "hash.h"
+#include "attacks.h"
 
 using namespace std;
 
@@ -511,6 +512,83 @@ void Tests::test11(){
 
     cout<<nos<<" posições comparadas, "<<divergencias<<" divergências"<<endl;
     if (divergencias == 0 && nos > 0){
+        TESTE_SUCESSO;
+    }
+    else{
+        TESTE_FALHO;
+    }
+    cout<<"-----------------"<<endl;
+}
+
+// Teste 12:
+// Update::fazer_lance com origens_livres = ~Attacks::cravadas (fora de xeque)
+// pula a verificação final de legalidade quando o lance não pode deixar o
+// próprio rei em xeque. O
+// resultado tem de ser idêntico ao da verificação completa em todos os lances
+// gerados de perfts com cravadas, en passant que descobre xeque, roques e
+// promoções.
+static void comparar_legalidade(Estado &est, int profundidade, long long &lances, long long &pulados_errados){
+    Gen::gerar_lances(est, est.lado, est.xlado);
+    const int primeiro = est.qntt_lances_totais[est.ply];
+    const int ultimo = est.qntt_lances_totais[est.ply + 1];
+    const bool em_xeque = Attacks::casa_esta_sendo_atacada(est, est.xlado, Bitboard::bitscan(est.bit_pieces[est.lado][R]));
+    const Bitboard::u64 origens_livres = em_xeque ? 0 : ~Attacks::cravadas(est);
+
+    for (int i = primeiro; i < ultimo; i++){
+        const Gen::lance m = est.lista_de_lances[i];
+        const bool completo = Update::fazer_lance(est, m.inicio, m.destino, m.promove);
+        if (completo){
+            Update::desfaz_lance(est);
+        }
+        const bool rapido = Update::fazer_lance(est, m.inicio, m.destino, m.promove, origens_livres);
+        if (rapido){
+            Update::desfaz_lance(est);
+        }
+        if (completo != rapido){
+            if (pulados_errados < 5){
+                cout<<"  divergência: "<<Interface::lance_para_string(m.inicio, m.destino, m.promove)
+                    <<" completo="<<completo<<" rapido="<<rapido<<endl;
+            }
+            pulados_errados++;
+        }
+        lances++;
+    }
+
+    if (profundidade == 0){
+        return;
+    }
+    for (int i = primeiro; i < ultimo; i++){
+        if (!Update::fazer_lance(est, est.lista_de_lances[i].inicio, est.lista_de_lances[i].destino, est.lista_de_lances[i].promove)){
+            continue;
+        }
+        comparar_legalidade(est, profundidade - 1, lances, pulados_errados);
+        Update::desfaz_lance(est);
+    }
+}
+
+void Tests::test12(){
+    cout<<"Test 12 - Legalidade sem verificar lances de peças não cravadas"<<endl;
+
+    struct Caso { const char *fen; int profundidade; };
+    static const Caso casos[] = {
+        {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 3},
+        {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 3},
+        // En passant que descobre a torre na quinta fileira.
+        {"8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 5},
+        {"r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 3},
+        {"rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 3},
+    };
+
+    long long lances = 0, divergencias = 0;
+    Estado *est = new Estado();
+    for (size_t c = 0; c < sizeof(casos) / sizeof(casos[0]); c++){
+        setar_fen(*est, casos[c].fen);
+        comparar_legalidade(*est, casos[c].profundidade, lances, divergencias);
+    }
+    delete est;
+
+    cout<<lances<<" lances comparados, "<<divergencias<<" divergências"<<endl;
+    if (divergencias == 0 && lances > 0){
         TESTE_SUCESSO;
     }
     else{
