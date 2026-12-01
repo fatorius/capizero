@@ -68,6 +68,13 @@ namespace Eval{
     // Quando false, a hash de peões é ignorada e a estrutura é sempre recalculada. Os tuners desligam, pois alteram as tabelas em tempo de execução.
     extern bool usar_hash_peoes;
 
+    // Zera o cache de avaliação do Estado.
+    void limpar_cache_avaliacao(Estado &est);
+
+    // Quando false, o cache de avaliação é ignorado (nem lido nem gravado).
+    // Os tuners desligam, pelo mesmo motivo da hash de peões.
+    extern bool usar_cache_avaliacao;
+
     int fase(const Estado &est);
 
     int avaliar(Estado &est);
