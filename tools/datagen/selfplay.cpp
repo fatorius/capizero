@@ -28,6 +28,7 @@
 #include "eval.h"
 #include "fen_serializer.h"
 #include "estado.h"
+#include "trava.h"
 
 extern int pesquisa_rapida(Estado &est, int alpha, int beta);
 
@@ -615,6 +616,10 @@ int main(int argc, char** argv) {
 
     if (opt_smoke) {
         return smoke_test();
+    }
+
+    if (!travar_saida("selfplay", opt_out)) {
+        return 1;
     }
 
     Hash::realocar_tt(opt_tt_mb);

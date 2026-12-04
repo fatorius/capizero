@@ -33,6 +33,7 @@
 #include "bitboard.h"
 #include "fen_serializer.h"
 #include "estado.h"
+#include "trava.h"
 
 // ---------------------------------------------------------------------------
 // CLI.
@@ -107,6 +108,10 @@ static bool parse_line(char* line, ParsedLine& out) {
     }
     if (n < 5) return false;
     if (!result_to_float(tokens[n - 1], out.result)) return false;
+    // Validate the tokens themselves: the copies below truncate to the field
+    // sizes and could turn a malformed field into a valid one.
+    if (!Fen::posicao_valida(tokens[0], tokens[1], tokens[2], tokens[3],
+                             n >= 7 ? tokens[4] : "0")) return false;
 
     strncpy(out.placement, tokens[0], sizeof(out.placement) - 1); out.placement[sizeof(out.placement)-1] = '\0';
     strncpy(out.side,      tokens[1], sizeof(out.side)      - 1); out.side[sizeof(out.side)-1]           = '\0';
@@ -190,6 +195,10 @@ int main(int argc, char** argv) {
     Init::init();
     Hash::realocar_tt(opt_tt_mb);
 
+    if (!travar_saida("resolve", opt_out)) {
+        return 1;
+    }
+
     FILE* in_f  = fopen(opt_in,  "r");
     if (!in_f) {
         fprintf(stderr, "resolve: cannot open %s: %s\n", opt_in, strerror(errno));
@@ -227,15 +236,22 @@ int main(int argc, char** argv) {
             opt_in, opt_out, opt_depth, opt_max_pv);
 
     const time_t t0 = time(NULL);
-    int processed = 0, skipped = 0;
+    int processed = 0, skipped = 0, numero_linha = 0;
     char line[512];
     while (fgets(line, sizeof(line), in_f)) {
+        numero_linha++;
         char* p = line;
         while (*p == ' ' || *p == '\t') p++;
         if (*p == '\0' || *p == '\n' || *p == '#') continue;
 
         ParsedLine pl;
-        if (!parse_line(line, pl)) { skipped++; continue; }
+        if (!parse_line(line, pl)) {
+            if (++skipped <= 20) {
+                fprintf(stderr, "resolve: %s line %d skipped (malformed or invalid position)\n",
+                        opt_in, numero_linha);
+            }
+            continue;
+        }
 
         processed++;
         if (processed <= ja_feitas) continue;
