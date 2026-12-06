@@ -16,6 +16,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <climits>
 #include <cstring>
 #include <cerrno>
 #include <ctime>
@@ -31,6 +32,7 @@
 #include "interface.h"
 #include "gen.h"
 #include "bitboard.h"
+#include "attacks.h"
 #include "fen_serializer.h"
 #include "estado.h"
 #include "trava.h"
@@ -43,6 +45,10 @@ static const char* opt_out      = "selfplay_resolved.txt";
 static int         opt_depth    = 12;
 static int         opt_tt_mb    = 16;
 static int         opt_max_pv   = 20;
+
+// Captures applied after the PV walk to reach a quiet leaf (see aquietar).
+static const int MAX_CAPTURAS_FOLHA = 16;
+static long folhas_com_capturas = 0, capturas_aplicadas = 0, folhas_em_xeque = 0, folhas_sem_fim = 0;
 static bool        opt_verbose  = false;
 static bool        opt_resume   = false;
 
@@ -129,6 +135,61 @@ static bool parse_line(char* line, ParsedLine& out) {
 
 // ---------------------------------------------------------------------------
 
+static bool em_xeque(const Estado &est) {
+    return Attacks::casa_esta_sendo_atacada(est, est.xlado,
+                                            Bitboard::bitscan(est.bit_pieces[est.lado][R]));
+}
+
+// The PV walk follows TT entries, and qsearch stores nothing the walk accepts,
+// so the walk stops at the main-search horizon, often right after a capture
+// whose recapture only qsearch sees. Such a leaf is mid-exchange: one side is
+// a piece up for one ply, and the game result says nothing about that piece.
+// (sp_v2: 12.6% of the leaves were 3+ pawns of material away from their root,
+// and the tune learned a queen worth ~4.5 pawns.) Finish the exchange the way
+// qsearch does: while the side to move has a capture with positive SEE, play
+// the best one. Returns false if the leaf is in check (qsearch cannot resolve
+// it, so the position is dropped) or the exchange does not end.
+static bool aquietar(Estado &est) {
+    bool capturou = false;
+    for (int k = 0; k < MAX_CAPTURAS_FOLHA; k++) {
+        if (em_xeque(est)) {
+            folhas_em_xeque++;
+            return false;
+        }
+
+        // No other search frame is active here, so the list can start at 0.
+        est.qntt_lances_totais[est.ply] = 0;
+        Gen::gerar_capturas(est, est.lado, est.xlado);
+        const int ini = est.qntt_lances_totais[est.ply];
+        const int fim = est.qntt_lances_totais[est.ply + 1];
+
+        // Best positive SEE first; an illegal capture (pinned piece) falls
+        // through to the next one.
+        bool jogou = false;
+        while (!jogou) {
+            int melhor = -1, melhor_see = 0;
+            for (int i = ini; i < fim; i++) {
+                const Gen::lance &m = est.lista_de_lances[i];
+                if (m.score == INT_MIN) continue;
+                const int sv = Attacks::see(est, m.inicio, m.destino, est.tabuleiro[m.destino], est.lado);
+                if (sv > melhor_see) { melhor_see = sv; melhor = i; }
+            }
+            if (melhor < 0) break;
+            const Gen::lance m = est.lista_de_lances[melhor];
+            est.lista_de_lances[melhor].score = INT_MIN;
+            jogou = Update::fazer_lance(est, m.inicio, m.destino, m.promove);
+        }
+        if (!jogou) {
+            if (capturou) folhas_com_capturas++;
+            return true;
+        }
+        capturou = true;
+        capturas_aplicadas++;
+    }
+    folhas_sem_fim++;
+    return false;
+}
+
 static void resolve_one(const ParsedLine& p, FILE* out) {
     char placement[80], side[2], castle[5], ep[3], hm[6], fm[6];
     memcpy(placement, p.placement, sizeof(placement));
@@ -170,6 +231,11 @@ static void resolve_one(const ParsedLine& p, FILE* out) {
         } else {
             if (!Hash::hash_lookup(estado_principal, estado_principal.lado)) break;
             if (estado_principal.hash_depth < 1) break;
+            // Only PV nodes store EXACT. A fail-low node stores an UPPER bound
+            // with an arbitrary move (no move beat alpha), and a cut node a
+            // LOWER bound with a refutation, not a best line: following those
+            // leaves the PV and walks into lines that drop material.
+            if (estado_principal.hash_bound != TT_BOUND_EXACT) break;
             from  = estado_principal.hash_inicio;
             to    = estado_principal.hash_destino;
             promo = estado_principal.hash_promove;
@@ -180,9 +246,13 @@ static void resolve_one(const ParsedLine& p, FILE* out) {
         walked++;
     }
 
+    const bool quieta = aquietar(estado_principal);
+
     char fen[128];
     Fen::serialize(fen);
-    fprintf(out, "%s [%.1f]\n", fen, p.result);
+    // A dropped leaf still writes one line (a comment, which the tuners skip),
+    // so --resume keeps counting one output line per input position.
+    fprintf(out, "%s%s [%.1f]\n", quieta ? "" : "# nao quieta: ", fen, p.result);
 }
 
 // ---------------------------------------------------------------------------
@@ -269,5 +339,8 @@ int main(int argc, char** argv) {
     fclose(out_f);
     fprintf(stderr, "resolve: done — %d processed, %d skipped in %lds\n",
             processed, skipped, (long)(time(NULL) - t0));
+    fprintf(stderr, "resolve: leaves finished with captures %ld (%ld captures), "
+                    "dropped: in check %ld, exchange too long %ld\n",
+            folhas_com_capturas, capturas_aplicadas, folhas_em_xeque, folhas_sem_fim);
     return 0;
 }
