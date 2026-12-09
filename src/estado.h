@@ -57,6 +57,9 @@ struct Estado{
     // Hash de peões (~2,5 MB)
     Eval::EntradaPeoes hash_peoes[PAWN_HASH_SIZE];
     Eval::EntradaPeoes entrada_avulsa;
+
+    // Cache de avaliação (512 KB, ver Eval::avaliar)
+    Bitboard::u64 cache_avaliacao[EVAL_CACHE_SIZE];
 };
 
 // Posição do jogo usada pelo UCI, bench, testes e ferramentas.

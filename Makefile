@@ -9,6 +9,7 @@ CXXDEBUGFLAGS = -Wall -std=c++11 -pthread -I./src -DBUILDNO=$(EPOCH) -DCAPIZERO_
 CXXTSANFLAGS = -Wall -std=c++11 -pthread -I./src -DBUILDNO=$(EPOCH) -DCAPIZERO_VERSION=$(shell cat version.capizero) -g -O1 -fsanitize=thread
 EXE := $(NAME)
 COMP = g++
+comma := ,
 
 
 # -----------------------------------------------------
@@ -77,6 +78,21 @@ tsan: clean add_tsan_variables ./src/main.o $(SRCS) $(HEADER_FILES)
 	@ echo "================="
 	@ echo "capi_tsan compilado com sucesso"
 
+# Perfil: o mesmo -O3/-flto do build, mais símbolos e frame pointers, para
+# perf / sample / Instruments. Usado por tools/perfil/perfil.sh.
+perfil: clean add_perfil_variables ./src/main.o $(SRCS) $(HEADER_FILES)
+	@ $(COMP) $(CXXFLAGS) $(PERFIL_LDFLAGS) -o capi_perfil ./src/main.o $(SRCS)
+	@ if [ "$$(uname)" = "Darwin" ]; then dsymutil capi_perfil; fi
+	@ echo "================="
+	@ echo "capi_perfil compilado com sucesso"
+
+# Contadores de hardware só em volta de Search::pensar nas FENs do bench
+# (kperf no macOS, com sudo; perf_event_open no Linux). tools/perfil/contadores.cpp
+contadores: clean ./tools/perfil/contadores.o $(SRCS)
+	@ $(COMP) $(CXXFLAGS) -o capi_contadores ./tools/perfil/contadores.o $(SRCS)
+	@ echo "================="
+	@ echo "capi_contadores compilado com sucesso"
+
 tests: clean ./tests/unit/unit_tests.o ./tests/unit/tests.o $(SRCS)
 	@ $(COMP) $(CXXFLAGS) -o capi_tests ./tests/unit/unit_tests.o ./tests/unit/tests.o $(SRCS)
 	@ echo "================="
@@ -139,6 +155,8 @@ help:
 	@ echo "tuner_adam: compila o Texel tuner por gradiente/Adam (tools/tuning)"
 	@ echo "selfplay: compila o coletor de partidas de self-play (tools/datagen)"
 	@ echo "resolve: compila o resolvedor de PV do dataset (tools/datagen)"
+	@ echo "perfil: compila o capizero otimizado com símbolos (capi_perfil) para tools/perfil/perfil.sh"
+	@ echo "contadores: compila capi_contadores (contadores de hardware na busca do bench, tools/perfil)"
 	@ echo "magics: compila o gerador de números mágicos (tools/magics)"
 	@ echo "======================"
 	@ echo "As opções: "
@@ -170,6 +188,13 @@ default: help credits
 # Outras receitas
 add_debug_variables:
 	@ $(eval CXXFLAGS = $(CXXDEBUGFLAGS))
+
+# No macOS o -g de um build com -flto só chega ao dSYM (linhas e frames
+# inlinados, usados por tools/perfil) se o objeto do LTO existir quando o
+# dsymutil roda; ele fica em src/ para o make clean apagá-lo.
+add_perfil_variables:
+	@ $(eval CXXFLAGS += -g -fno-omit-frame-pointer)
+	@ $(eval PERFIL_LDFLAGS = $(if $(filter Darwin,$(shell uname)),-Wl$(comma)-object_path_lto$(comma)./src/capi_perfil.lto.o))
 
 add_tsan_variables:
 	@ $(eval CXXFLAGS = $(CXXTSANFLAGS))

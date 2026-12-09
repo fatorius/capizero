@@ -214,6 +214,16 @@ Bitboard::u64 Hash::obter_chave(const Estado &est){
     return chave;
 }
 
+void Hash::prefetch(const Estado &est){
+    const hashp *tabela = hashpos[est.lado];
+    if (tabela == NULL){
+        return; // TT ainda não alocada (alocação preguiçosa)
+    }
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(&tabela[est.chaveAtual % tt_entries_per_side]);
+#endif
+}
+
 bool Hash::hash_lookup(Estado &est, const int l){
     Hash::garantir_tt();
     const hashp &h = hashpos[l][est.chaveAtual % tt_entries_per_side];

@@ -1,6 +1,7 @@
 #include "eval.h"
 
 #include <cstring>
+#include <cstdint>
 
 #include "bitboard.h"
 #include "consts.h"
@@ -32,6 +33,7 @@ Eval::Score Eval::escudo[6];
 static Bitboard::u64 king_zone[CASAS_DO_TABULEIRO];
 
 bool Eval::usar_hash_peoes = true;
+bool Eval::usar_cache_avaliacao = true;
 
 void Eval::init_eval_tables(){
     for (int x = 0; x < CASAS_DO_TABULEIRO; x++){
@@ -171,6 +173,22 @@ void Eval::limpar_hash_peoes(Estado &est){
     memset(est.hash_peoes, 0, sizeof(est.hash_peoes));
 }
 
+void Eval::limpar_cache_avaliacao(Estado &est){
+    memset(est.cache_avaliacao, 0, sizeof(est.cache_avaliacao));
+}
+
+// Cache de avaliação: a avaliação só depende das peças e do lado a jogar, e
+// com 2^16 entradas ~37% das chamadas (quase todas o stand-pat da qsearch)
+// acham a posição já avaliada, sobretudo entre iterações do aprofundamento.
+// Prefetch da entrada em fazer_lance/fazer_captura não ajudou. Cada entrada tem
+// 8 bytes: 16 bits baixos com o valor (int16) e 48 bits altos de conferência
+// tirados do lockAtual; o índice vem do chaveAtual (Zobrist independente).
+// O lado a jogar entra nos dois por um sal, pois a chave não o inclui. O bit
+// 16 sempre ligado impede que uma entrada zerada seja aceita. O valor é
+// exato: o bench não muda.
+static const Bitboard::u64 SAL_LADO_AVALIACAO = 0x9E3779B97F4A7C15ULL;
+static const Bitboard::u64 MASCARA_VALOR_AVALIACAO = 0xFFFFULL;
+
 static Eval::EntradaPeoes& estrutura_de_peoes(Estado &est){
     const Bitboard::u64 pb = est.bit_pieces[BRANCAS][P];
     const Bitboard::u64 pp = est.bit_pieces[PRETAS][P];
@@ -219,6 +237,13 @@ static Eval::Score avaliar_torre(const Estado &est, const int l, const int casa)
 }
 
 int Eval::avaliar(Estado &est){
+    const Bitboard::u64 sal = est.lado ? SAL_LADO_AVALIACAO : 0;
+    Bitboard::u64 &entrada_cache = est.cache_avaliacao[(est.chaveAtual ^ sal) & (EVAL_CACHE_SIZE - 1)];
+    const Bitboard::u64 conferencia = ((est.lockAtual ^ sal) & ~MASCARA_VALOR_AVALIACAO) | (MASCARA_VALOR_AVALIACAO + 1);
+    if (usar_cache_avaliacao && (entrada_cache & ~MASCARA_VALOR_AVALIACAO) == conferencia){
+        return (int16_t) (entrada_cache & MASCARA_VALOR_AVALIACAO);
+    }
+
     Score score[LADOS] = {0, 0};
 
     const Eval::EntradaPeoes &peoes = estrutura_de_peoes(est);
@@ -313,5 +338,10 @@ int Eval::avaliar(Estado &est){
     const int mg_diff = mg_score(diff);
     const int eg_diff = eg_score(diff);
     const int phase = fase(est);
-    return (mg_diff * phase + eg_diff * (PHASE_MAX - phase)) / PHASE_MAX;
+    const int valor = (mg_diff * phase + eg_diff * (PHASE_MAX - phase)) / PHASE_MAX;
+
+    if (usar_cache_avaliacao && valor >= INT16_MIN && valor <= INT16_MAX){
+        entrada_cache = conferencia | (Bitboard::u64) (uint16_t) valor;
+    }
+    return valor;
 }
