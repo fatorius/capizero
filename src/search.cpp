@@ -71,7 +71,26 @@ void ordenar_lances(Estado &est, const int desde){
 
     l = est.lista_de_lances[desde];
     est.lista_de_lances[desde] = est.lista_de_lances[indice_do_maior_score];
-    est.lista_de_lances[indice_do_maior_score] = l; 
+    est.lista_de_lances[indice_do_maior_score] = l;
+}
+
+// Ordena [desde, qntt_lances_totais[ply + 1]) por score decrescente, estável
+// (empate mantém a ordem de geração). Usada no estágio de quietos: a maioria
+// tem histórico 0 e não se move, então custa perto de uma varredura, contra
+// uma varredura por lance escolhido em ordenar_lances.
+void ordenar_por_insercao(Estado &est, const int desde){
+    Gen::lance *lista = est.lista_de_lances;
+    const int fim = est.qntt_lances_totais[est.ply + 1];
+
+    for (int i = desde + 1; i < fim; ++i){
+        const Gen::lance l = lista[i];
+        int j = i - 1;
+        while (j >= desde && lista[j].score < l.score){
+            lista[j + 1] = lista[j];
+            --j;
+        }
+        lista[j + 1] = l;
+    }
 }
 
 int pesquisa_quiescence(Estado &est, int inicio, const int destino){
@@ -355,6 +374,7 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
         && Gen::lance_seria_gerado(est, tt_mv_inicio, tt_mv_destino, tt_mv_promove);
 
     bool quiets_generated = false;
+    bool quietos_ordenados = false;
     bool lista_gerada = true;
 
     if (iid_path){
@@ -438,9 +458,13 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
                 Gen::gerar_silenciosos(est, est.lado, est.xlado);
                 quiets_generated = true;
                 if (proximo >= est.qntt_lances_totais[est.ply + 1]) break;
+                ordenar_por_insercao(est, proximo);
+                quietos_ordenados = true;
             }
 
-            ordenar_lances(est, proximo);
+            if (!quietos_ordenados){
+                ordenar_lances(est, proximo);
+            }
             m = est.lista_de_lances[proximo++];
 
             // Salvaguarda: só capturas na lista, todas abaixo de PONTUACAO_HASH,
