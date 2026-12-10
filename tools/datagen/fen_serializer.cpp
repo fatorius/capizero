@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "consts.h"
 #include "bitboard.h"
@@ -90,4 +91,53 @@ void Fen::serialize(char* out) {
     pos += std::sprintf(out + pos, "%d", (estado_principal.hply + 1) / 2);
 
     out[pos] = '\0';
+}
+
+// Checks the FEN fields before Update::setar_posicao, which trusts its input:
+// a placement without kings crashes the search, a short one leaves half the
+// board empty, and a non-numeric halfmove clock makes std::stoi throw.
+// Requires 8 ranks of 8 squares, exactly one king per side, no pawn on the
+// first or last rank, side w/b, castling "-" or a subset of KQkq, en passant
+// "-" or a 3rd/6th-rank square, and a numeric halfmove clock.
+bool Fen::posicao_valida(const char* placement, const char* side, const char* castle,
+                         const char* ep, const char* hm) {
+    int fileira = 7, casas = 0, reis_brancos = 0, reis_pretos = 0;
+    for (const char* c = placement; *c; c++) {
+        if (*c == '/') {
+            if (casas != 8 || fileira == 0) return false;
+            fileira--;
+            casas = 0;
+        } else if (*c >= '1' && *c <= '8') {
+            casas += *c - '0';
+            if (casas > 8) return false;
+        } else {
+            if (!std::strchr("PNBRQKpnbrqk", *c)) return false;
+            if ((*c == 'P' || *c == 'p') && (fileira == 0 || fileira == 7)) return false;
+            if (*c == 'K') reis_brancos++;
+            if (*c == 'k') reis_pretos++;
+            if (++casas > 8) return false;
+        }
+    }
+    if (fileira != 0 || casas != 8) return false;
+    if (reis_brancos != 1 || reis_pretos != 1) return false;
+
+    if (std::strcmp(side, "w") != 0 && std::strcmp(side, "b") != 0) return false;
+
+    if (std::strcmp(castle, "-") != 0) {
+        if (!*castle || std::strlen(castle) > 4) return false;
+        for (const char* c = castle; *c; c++) {
+            if (!std::strchr("KQkq", *c)) return false;
+        }
+    }
+
+    if (std::strcmp(ep, "-") != 0) {
+        if (std::strlen(ep) != 2 || ep[0] < 'a' || ep[0] > 'h' ||
+            (ep[1] != '3' && ep[1] != '6')) return false;
+    }
+
+    if (!*hm || std::strlen(hm) > 4) return false;
+    for (const char* c = hm; *c; c++) {
+        if (*c < '0' || *c > '9') return false;
+    }
+    return true;
 }

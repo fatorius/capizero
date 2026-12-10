@@ -790,6 +790,8 @@ static void usage(const char* prog) {
     fprintf(stderr, "  --threads N      Worker threads for loss/gradient. Default: hardware concurrency.\n");
     fprintf(stderr, "  --checkpoint F   Rewrite F with the best-validation tuned values periodically.\n");
     fprintf(stderr, "  --val-frac F     Fraction held out for validation. Default: 0.15.\n");
+    fprintf(stderr, "  --val FILE       Use FILE as the validation set instead of --val-frac. Hold out whole\n"
+                    "                   games: a random position split shares game results with training.\n");
     fprintf(stderr, "  --min-samples N  Freeze parameters touched by fewer than N training occurrences. Default: 200.\n");
     fprintf(stderr, "  --patience P     Stop after P epochs without validation improvement. Default: 100. 0 = disabled.\n");
     fprintf(stderr, "  --gradcheck      Compare analytic gradient to finite differences, then exit.\n");
@@ -800,6 +802,7 @@ int main(int argc, char **argv) {
 
     int max_positions = 0;
     double val_frac   = 0.15;
+    const char *val_path = NULL;
     long min_samples  = 200;
     bool do_gradcheck = false;
     OptimizerCfg cfg;
@@ -815,6 +818,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc)     num_threads = std::max(1, atoi(argv[++i]));
         else if (!strcmp(argv[i], "--checkpoint") && i + 1 < argc)  checkpoint_path = argv[++i];
         else if (!strcmp(argv[i], "--val-frac") && i + 1 < argc)    val_frac = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--val") && i + 1 < argc)         val_path = argv[++i];
         else if (!strcmp(argv[i], "--min-samples") && i + 1 < argc) min_samples = atol(argv[++i]);
         else if (!strcmp(argv[i], "--patience") && i + 1 < argc)    cfg.patience = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--gradcheck"))                   do_gradcheck = true;
@@ -824,6 +828,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "tuner: initializing engine...\n");
     Init::init();
     Eval::usar_hash_peoes = false;   // as tabelas do eval mudam durante o tuning
+    Eval::usar_cache_avaliacao = false;
     bind_slots();
 
     std::vector<TuningPos> all = load_dataset(argv[1]);
@@ -836,7 +841,9 @@ int main(int argc, char **argv) {
     }
 
     std::vector<TuningPos> val_set;
-    if (val_frac > 0.0 && val_frac < 1.0) {
+    if (val_path) {
+        val_set = load_dataset(val_path);
+    } else if (val_frac > 0.0 && val_frac < 1.0) {
         std::mt19937 rng(0xFEED);
         std::shuffle(all.begin(), all.end(), rng);
         size_t val_n = (size_t)(all.size() * val_frac);
