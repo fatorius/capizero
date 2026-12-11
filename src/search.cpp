@@ -56,22 +56,40 @@ void verificar_tempo(const Estado &est){
     }
 }
 
+// Leva para `desde` o lance de maior score (primeiro índice no empate).
+// Capturas com see_pendente têm como score o limite superior do SEE: se uma
+// delas fica no topo, o SEE exato é calculado e a seleção se repete. O lance
+// escolhido tem score exato maior que o limite (logo que o score exato) de todo
+// lance de índice menor, e pelo menos o dos demais: é o mesmo lance que a
+// seleção escolheria com todos os SEEs calculados na geração.
 void ordenar_lances(Estado &est, const int desde){
-    Gen::lance l;
-
-    int maior_score = est.lista_de_lances[desde].score;
-    int indice_do_maior_score = desde;
-
-    for (int i = desde + 1; i < est.qntt_lances_totais[est.ply + 1]; ++i){
-        if (est.lista_de_lances[i].score > maior_score){
-            maior_score = est.lista_de_lances[i].score;
-            indice_do_maior_score = i;
-        }
+    Gen::lance *lista = est.lista_de_lances;
+    const int fim = est.qntt_lances_totais[est.ply + 1];
+    if (desde >= fim){
+        return;
     }
 
-    l = est.lista_de_lances[desde];
-    est.lista_de_lances[desde] = est.lista_de_lances[indice_do_maior_score];
-    est.lista_de_lances[indice_do_maior_score] = l;
+    int indice_do_maior_score;
+    for (;;){
+        int maior_score = lista[desde].score;
+        indice_do_maior_score = desde;
+
+        for (int i = desde + 1; i < fim; ++i){
+            if (lista[i].score > maior_score){
+                maior_score = lista[i].score;
+                indice_do_maior_score = i;
+            }
+        }
+
+        if (!lista[indice_do_maior_score].see_pendente){
+            break;
+        }
+        Gen::resolver_see(est, lista[indice_do_maior_score]);
+    }
+
+    const Gen::lance l = lista[desde];
+    lista[desde] = lista[indice_do_maior_score];
+    lista[indice_do_maior_score] = l;
 }
 
 // Ordena [desde, qntt_lances_totais[ply + 1]) por score decrescente, estável
@@ -217,7 +235,11 @@ int pesquisa_rapida(Estado &est, int alpha, int beta){
 
 void adicionar_pontuacao_iid(Estado &est, int alpha, int beta, int profundidade){
     for (int candidato = est.qntt_lances_totais[est.ply]; candidato < est.qntt_lances_totais[est.ply + 1]; ++candidato){
-        est.lista_de_lances[candidato].score = -Search::pesquisa(est, -beta, -alpha, profundidade REDUCAO_IID, false);
+        // A busca abaixo pode regerar a lista deste ply: o score e o marcador
+        // são gravados depois dela, como antes era só o score.
+        const int score_iid = -Search::pesquisa(est, -beta, -alpha, profundidade REDUCAO_IID, false);
+        est.lista_de_lances[candidato].score = score_iid;
+        est.lista_de_lances[candidato].see_pendente = 0;
         if (pesquisa_parada()){
             return;
         }
@@ -233,6 +255,7 @@ static void score_tt_move(Estado &est, const int tt_inicio, const int tt_destino
     for (int lance = est.qntt_lances_totais[est.ply]; lance < est.qntt_lances_totais[est.ply + 1]; lance++){
         const Gen::lance &m = est.lista_de_lances[lance];
         if (m.inicio == tt_inicio && m.destino == tt_destino && m.promove == tt_promove){
+            est.lista_de_lances[lance].see_pendente = 0;
             est.lista_de_lances[lance].score = PONTUACAO_HASH;
             return;
         }
@@ -422,7 +445,7 @@ int Search::pesquisa(Estado &est, int alpha, int beta, int profundidade, bool pv
             m.inicio = tt_mv_inicio;
             m.destino = tt_mv_destino;
             m.promove = tt_mv_promove;
-            m._pad = 0;
+            m.see_pendente = 0;
             m.score = PONTUACAO_HASH;
         }
         else{
@@ -635,6 +658,9 @@ static void garantir_lance(Estado &est){
 
     int melhor_score = 0;
     for (int i = 0; i < est.qntt_lances_totais[1]; i++){
+        if (est.lista_de_lances[i].see_pendente){
+            Gen::resolver_see(est, est.lista_de_lances[i]);
+        }
         const Gen::lance l = est.lista_de_lances[i];
         if (!Update::fazer_lance(est, l.inicio, l.destino, l.promove)){
             continue;
