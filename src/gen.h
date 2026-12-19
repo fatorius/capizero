@@ -18,9 +18,15 @@ namespace Gen{
         uint8_t inicio;
         uint8_t destino;
         uint8_t promove;
-        uint8_t _pad;
+        // 1 = score é só o limite superior do SEE (captura de
+        // gerar_capturas_busca ainda sem SEE); resolver_see calcula o exato.
+        uint8_t see_pendente;
         int32_t score;
     } lance;
+
+    // Calcula o SEE de uma captura pendente e grava o score exato, o mesmo
+    // que gerar_capturas_busca gravava ao calcular o SEE na geração.
+    void resolver_see(const Estado &est, lance &m);
 
     extern Bitboard::u64 bit_esquerda[LADOS][CASAS_DO_TABULEIRO];
     extern Bitboard::u64 bit_direita[LADOS][CASAS_DO_TABULEIRO];

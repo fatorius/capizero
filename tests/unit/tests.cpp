@@ -317,7 +317,7 @@ void Tests::test8(){
     Hash::limpar_tt();
 
     Gen::lance lc;
-    lc.inicio = E2; lc.destino = A6; lc.promove = 0; lc._pad = 0; lc.score = 0;
+    lc.inicio = E2; lc.destino = A6; lc.promove = 0; lc.see_pendente = 0; lc.score = 0;
     Hash::adicionar_hash(*est, est->lado, lc, -321, 9, TT_BOUND_EXACT, 0);
 
     const bool achou = Hash::hash_lookup(*est, est->lado)

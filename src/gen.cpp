@@ -403,14 +403,37 @@ void adicionar_captura(Estado &est, const int origem, const int destino, const i
     est.lista_de_lances[est.mc].inicio = origem;
     est.lista_de_lances[est.mc].destino = destino;
     est.lista_de_lances[est.mc].promove = 0;
+    est.lista_de_lances[est.mc].see_pendente = 0;
     est.lista_de_lances[est.mc].score = score; // ordena por capturas
     est.mc++;
+}
+
+// Captura da busca principal sem SEE: o score é o limite superior
+// SCORE_DE_CAPTURA_VANTAJOSAS + valor da peça capturada (o SEE nunca passa
+// do valor capturado). ordenar_lances calcula o SEE exato (Gen::resolver_see)
+// só quando a captura chega ao topo da seleção; como nenhuma captura tem
+// score exato acima do seu limite, a escolha é a mesma de calcular o SEE de
+// todas na geração, inclusive no desempate pelo menor índice.
+void adicionar_captura_see_pendente(Estado &est, const int origem, const int destino){
+    est.lista_de_lances[est.mc].inicio = origem;
+    est.lista_de_lances[est.mc].destino = destino;
+    est.lista_de_lances[est.mc].promove = 0;
+    est.lista_de_lances[est.mc].see_pendente = 1;
+    est.lista_de_lances[est.mc].score = SCORE_DE_CAPTURA_VANTAJOSAS + Values::pieces_valor[est.tabuleiro[destino]];
+    est.mc++;
+}
+
+void Gen::resolver_see(const Estado &est, lance &m){
+    const int sv = Attacks::see(est, m.inicio, m.destino, est.tabuleiro[m.destino], est.lado);
+    m.score = sv >= 0 ? SCORE_DE_CAPTURA_VANTAJOSAS + sv : SCORE_CAPTURAS_DESVANTAJOSAS + sv;
+    m.see_pendente = 0;
 }
 
 void adicionar_roque(Estado &est, const int origem, const int destino){
     est.lista_de_lances[est.mc].inicio = origem;
     est.lista_de_lances[est.mc].destino = destino;
     est.lista_de_lances[est.mc].promove = 0;
+    est.lista_de_lances[est.mc].see_pendente = 0;
     est.lista_de_lances[est.mc].score = SCORE_ROQUE; // ordena por roque TODO TESTAR SE ESSA ORDENAÇÃO REALMENTE RESULTA EM MELHORAS ????????
     est.mc++;
 }
@@ -425,6 +448,7 @@ void adicionar_lance(Estado &est, const HeuristicasQuietos &h, const int origem,
     est.lista_de_lances[est.mc].inicio = origem;
     est.lista_de_lances[est.mc].destino = destino;
     est.lista_de_lances[est.mc].promove = 0;
+    est.lista_de_lances[est.mc].see_pendente = 0;
     est.lista_de_lances[est.mc].score = score;
     est.mc++;
 }
@@ -437,6 +461,7 @@ void adicionar_promocao_variantes(Estado &est, const int origem, const int desti
     est.lista_de_lances[est.mc].inicio = origem;
     est.lista_de_lances[est.mc].destino = destino;
     est.lista_de_lances[est.mc].promove = D;
+    est.lista_de_lances[est.mc].see_pendente = 0;
     est.lista_de_lances[est.mc].score = (is_capture ? SCORE_PROMO_Q_CAP : SCORE_PROMO_Q) + cap_bonus;
     est.mc++;
 
@@ -444,6 +469,7 @@ void adicionar_promocao_variantes(Estado &est, const int origem, const int desti
     est.lista_de_lances[est.mc].inicio = origem;
     est.lista_de_lances[est.mc].destino = destino;
     est.lista_de_lances[est.mc].promove = C;
+    est.lista_de_lances[est.mc].see_pendente = 0;
     est.lista_de_lances[est.mc].score = (is_capture ? SCORE_PROMO_N_CAP : SCORE_PROMO_N) + cap_bonus;
     est.mc++;
 }
@@ -456,6 +482,7 @@ void adicionar_promocao_captura_dama(Estado &est, const int origem, const int de
     est.lista_de_lances[est.mc].inicio = origem;
     est.lista_de_lances[est.mc].destino = destino;
     est.lista_de_lances[est.mc].promove = D;
+    est.lista_de_lances[est.mc].see_pendente = 0;
     est.lista_de_lances[est.mc].score = Values::px[piece_capturado];
     est.mc++;
 }
@@ -519,10 +546,7 @@ void Gen::gerar_capturas_busca(Estado &est, const int lado_a_mover, const int co
             adicionar_promocao_variantes(est, casa, casa_destino, est.tabuleiro[casa_destino]);
         }
         else{
-            int captured = est.tabuleiro[casa_destino];
-            int sv = Attacks::see(est, casa, casa_destino, captured, lado_a_mover);
-            adicionar_captura(est, casa, casa_destino,
-                sv >= 0 ? SCORE_DE_CAPTURA_VANTAJOSAS + sv : SCORE_CAPTURAS_DESVANTAJOSAS + sv);
+            adicionar_captura_see_pendente(est, casa, casa_destino);
         }
     }
     while (t2){
@@ -533,10 +557,7 @@ void Gen::gerar_capturas_busca(Estado &est, const int lado_a_mover, const int co
             adicionar_promocao_variantes(est, casa, casa_destino, est.tabuleiro[casa_destino]);
         }
         else{
-            int captured = est.tabuleiro[casa_destino];
-            int sv = Attacks::see(est, casa, casa_destino, captured, lado_a_mover);
-            adicionar_captura(est, casa, casa_destino,
-                sv >= 0 ? SCORE_DE_CAPTURA_VANTAJOSAS + sv : SCORE_CAPTURAS_DESVANTAJOSAS + sv);
+            adicionar_captura_see_pendente(est, casa, casa_destino);
         }
     }
 
@@ -549,10 +570,7 @@ void Gen::gerar_capturas_busca(Estado &est, const int lado_a_mover, const int co
         while (t2){
             casa_destino = Bitboard::bitscan(t2);
             t2 &= Bitboard::not_mask[casa_destino];
-            int captured = est.tabuleiro[casa_destino];
-            int sv = Attacks::see(est, casa, casa_destino, captured, lado_a_mover);
-            adicionar_captura(est, casa, casa_destino,
-                sv >= 0 ? SCORE_DE_CAPTURA_VANTAJOSAS + sv : SCORE_CAPTURAS_DESVANTAJOSAS + sv);
+            adicionar_captura_see_pendente(est, casa, casa_destino);
         }
     }
 
@@ -569,10 +587,7 @@ void Gen::gerar_capturas_busca(Estado &est, const int lado_a_mover, const int co
         while (ataques_deslizantes){
             casa_destino = Bitboard::bitscan(ataques_deslizantes);
             ataques_deslizantes &= Bitboard::not_mask[casa_destino];
-            int captured = est.tabuleiro[casa_destino];
-            int sv = Attacks::see(est, casa, casa_destino, captured, lado_a_mover);
-            adicionar_captura(est, casa, casa_destino,
-                sv >= 0 ? SCORE_DE_CAPTURA_VANTAJOSAS + sv : SCORE_CAPTURAS_DESVANTAJOSAS + sv);
+            adicionar_captura_see_pendente(est, casa, casa_destino);
         }
     }
 
@@ -589,10 +604,7 @@ void Gen::gerar_capturas_busca(Estado &est, const int lado_a_mover, const int co
         while (ataques_deslizantes){
             casa_destino = Bitboard::bitscan(ataques_deslizantes);
             ataques_deslizantes &= Bitboard::not_mask[casa_destino];
-            int captured = est.tabuleiro[casa_destino];
-            int sv = Attacks::see(est, casa, casa_destino, captured, lado_a_mover);
-            adicionar_captura(est, casa, casa_destino,
-                sv >= 0 ? SCORE_DE_CAPTURA_VANTAJOSAS + sv : SCORE_CAPTURAS_DESVANTAJOSAS + sv);
+            adicionar_captura_see_pendente(est, casa, casa_destino);
         }
     }
 
@@ -609,10 +621,7 @@ void Gen::gerar_capturas_busca(Estado &est, const int lado_a_mover, const int co
         while (ataques_deslizantes){
             casa_destino = Bitboard::bitscan(ataques_deslizantes);
             ataques_deslizantes &= Bitboard::not_mask[casa_destino];
-            int captured = est.tabuleiro[casa_destino];
-            int sv = Attacks::see(est, casa, casa_destino, captured, lado_a_mover);
-            adicionar_captura(est, casa, casa_destino,
-                sv >= 0 ? SCORE_DE_CAPTURA_VANTAJOSAS + sv : SCORE_CAPTURAS_DESVANTAJOSAS + sv);
+            adicionar_captura_see_pendente(est, casa, casa_destino);
         }
     }
 
@@ -622,10 +631,7 @@ void Gen::gerar_capturas_busca(Estado &est, const int lado_a_mover, const int co
     while (t1){
         casa_destino = Bitboard::bitscan(t1);
         t1 &= Bitboard::not_mask[casa_destino];
-        int captured = est.tabuleiro[casa_destino];
-        int sv = Attacks::see(est, casa, casa_destino, captured, lado_a_mover);
-        adicionar_captura(est, casa, casa_destino,
-            sv >= 0 ? SCORE_DE_CAPTURA_VANTAJOSAS + sv : SCORE_CAPTURAS_DESVANTAJOSAS + sv);
+        adicionar_captura_see_pendente(est, casa, casa_destino);
     }
 
     est.qntt_lances_totais[est.ply + 1] = est.mc;

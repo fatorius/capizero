@@ -173,6 +173,7 @@ void Hash::adicionar_pontuacao_de_hash(Estado &est){
         if (m.promove != est.hash_promove){
             continue;
         }
+        est.lista_de_lances[lance].see_pendente = 0;
         est.lista_de_lances[lance].score = PONTUACAO_HASH;
         return;
     }
